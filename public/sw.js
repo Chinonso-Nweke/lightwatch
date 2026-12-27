@@ -1,5 +1,5 @@
 // Keeps the app shell available offline. Live data always comes from the network.
-const CACHE = "lightwatch-shell-v2";
+const CACHE = "lightwatch-shell-v3";
 const SHELL = ["/", "/styles.css", "/config.js", "/app.js", "/icon.svg", "/manifest.webmanifest"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => {

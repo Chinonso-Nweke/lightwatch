@@ -1,6 +1,9 @@
 // API test. Needs the server running (npm start) with a throwaway database.
 const base = process.env.BASE || "http://localhost:3200";
 const { Pool } = require("pg");
+const http = require("http");
+const mock = { body: null };
+const mockServer = http.createServer((q, res) => { if (!mock.body) { res.statusCode = 500; return res.end("x"); } res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(mock.body)); }).listen(3299);
 require("dotenv").config();
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 let fails = 0;
@@ -85,11 +88,41 @@ async function call(method, path, device, body) {
   n = (await pool.query("SELECT count(*)::int n FROM lw_reports WHERE source='auto'")).rows[0].n;
   ok(n === 2, "a change is stored");
 
+  // a change that really happened earlier (phone was offline) keeps its true time
+  await pool.query("TRUNCATE lw_reports");
+  const tenAgo = Date.now() - 10 * 60 * 1000;
+  r = await call("POST", `/areas/${id}/beat`, dev(6), { charging: false, at: tenAgo });
+  ok(r.s === 200, "beat with a timestamp is accepted");
+  let row = (await pool.query("SELECT created_at FROM lw_reports WHERE source='auto'")).rows[0];
+  ok(Math.abs(+new Date(row.created_at) - tenAgo) < 2000, "the stored report keeps the real time of the change");
+  await call("POST", `/areas/${id}/beat`, dev(6), { charging: true, at: Date.now() + 3600 * 1000 });
+  row = (await pool.query("SELECT created_at FROM lw_reports WHERE source='auto' AND status='on'")).rows[0];
+  ok(row && +new Date(row.created_at) <= Date.now() + 1000, "a time in the future is treated as now");
+  await call("POST", `/areas/${id}/beat`, dev(7), { charging: true, at: Date.now() - 48 * 3600 * 1000 });
+  row = (await pool.query("SELECT created_at FROM lw_reports WHERE device=(SELECT device FROM lw_reports ORDER BY id DESC LIMIT 1)")).rows[0];
+  ok(Date.now() - +new Date(row.created_at) < 5000, "a time more than 6 hours old is treated as now");
+
+  // GPS lookup
+  r = await call("GET", "/geo?lat=abc&lon=7", dev(1));
+  ok(r.s === 400, "geo needs numbers");
+  r = await call("GET", "/geo?lat=51.5&lon=-0.1", dev(1));
+  ok(r.s === 400 && /Nigeria/.test(r.j.error), "geo refuses places outside Nigeria");
+  mock.body = { address: { state: "Enugu State", city: "Enugu", suburb: "Abakpa Nike", road: "Ifo Street" } };
+  r = await call("GET", "/geo?lat=6.4584&lon=7.5464", dev(1));
+  ok(r.s === 200 && r.j.state === "Enugu" && r.j.city === "Enugu" && r.j.name === "Abakpa Nike", "geo turns coordinates into state, town and area");
+  mock.body = { address: { state: "Federal Capital Territory", city: "Abuja", neighbourhood: "Wuse" } };
+  r = await call("GET", "/geo?lat=9.0765&lon=7.3986", dev(1));
+  ok(r.j.state === "FCT Abuja" && r.j.name === "Wuse", "Abuja maps to FCT Abuja");
+  mock.body = null;
+  r = await call("GET", "/geo?lat=6.5&lon=3.3", dev(1));
+  ok(r.s === 502, "geo reports a friendly error when the lookup service is down");
+
   r = await call("GET", "/leaderboard?state=Enugu&city=Enugu");
   ok(Array.isArray(r.j.board), "leaderboard responds");
   r = await call("DELETE", "/me", dev(1));
   ok((await call("GET", "/generator", dev(1))).j.entries.length === 0, "delete my data removes generator log");
   await pool.end();
+  mockServer.close();
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
   process.exit(fails ? 1 : 0);
 })();

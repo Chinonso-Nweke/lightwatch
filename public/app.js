@@ -1,5 +1,9 @@
 (() => {
   const API = String(window.LIGHTWATCH_API || "").replace(/\/$/, "") + "/api";
+  const API_ROOT = String(window.LIGHTWATCH_API || "").replace(/\/$/, "");
+  // Inside the Android app, a background service watches the charger even when the app is closed.
+  const NATIVE = !!(window.Capacitor && typeof Capacitor.isNativePlatform === "function" && Capacitor.isNativePlatform());
+  const PW = NATIVE ? Capacitor.registerPlugin("PowerWatch") : null;
   const app = document.getElementById("app");
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -139,7 +143,25 @@
     $("#ron").onclick = () => rep("on");
     $("#roff").onclick = () => rep("off");
     const son = $("#sens-on"), soff = $("#sens-off");
-    if (son) son.onclick = async () => { localStorage.setItem("lw_sensor", String(id)); stopSensorLoop(); await startSensor(); toast("Automatic mode is on. Keep this phone plugged in."); viewArea(id); };
+    if (son) son.onclick = async () => {
+      if (NATIVE) {
+        try { await nativeEnable(id, d.area.name); toast("Automatic mode is on."); } catch (e) { toast("Could not start: " + (e.message || e)); }
+        return viewArea(id);
+      }
+      localStorage.setItem("lw_sensor", String(id)); stopSensorLoop(); await startSensor(); toast("Automatic mode is on. Keep this phone plugged in."); viewArea(id);
+    };
+    const pws = $("#pw-status");
+    if (pws && NATIVE) {
+      PW.status().then((st) => {
+        const el = $("#pw-status"); if (!el) return;
+        const bits = [st.charging ? "Charging now, so the light is on." : "On battery now, so the light is off."];
+        bits.push(st.lastOk ? "Last update sent " + ago(st.lastOk) + "." : "No update sent yet.");
+        if (st.pending) bits.push(st.pending + " change(s) waiting for a connection.");
+        if (!st.unrestricted) bits.push("Tap Keep it running so Android does not put it to sleep.");
+        el.textContent = bits.join(" ");
+      }).catch(() => {});
+      $("#pw-bg").onclick = () => PW.allowBackground();
+    }
     if (soff) soff.onclick = () => { stopSensor(); toast("Automatic mode is off."); viewArea(id); };
     $("#fol").onclick = async () => { try { await api("/follow/" + id, { method: following ? "DELETE" : "POST" }); viewArea(id); } catch (e) { toast(e.message); } };
   }
@@ -148,6 +170,8 @@
     const states = (await api("/states")).states;
     const saved = localStorage.getItem("lw_state") || "Enugu";
     shell(`<h1>Find your area</h1>
+      <div class="card"><h2>Do not want to type?</h2><p class="muted small" style="margin-top:0">LightWatch can work out your area from your location. Only a rough spot is used and it is not saved.</p>
+        <button class="primary" id="gps">📍 Use my location</button><p class="muted small" id="gpsmsg" style="margin:8px 0 0"></p></div>
       <div class="card"><label>State</label><select id="state">${states.map((s) => `<option ${s === saved ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
       <label>Search by area, street or town</label><input id="q" placeholder="e.g. Ifo Layout" autocomplete="off">
       <div id="results" style="margin-top:12px"></div></div>
@@ -165,6 +189,23 @@
     };
     let tm; $("#q").oninput = () => { clearTimeout(tm); tm = setTimeout(run, 250); };
     $("#state").onchange = run; run();
+    $("#gps").onclick = () => {
+      const msg = (t) => { const m = $("#gpsmsg"); if (m) m.textContent = t; };
+      if (!navigator.geolocation) return msg("This phone cannot share its location here. Pick your area from the list.");
+      msg("Finding you…");
+      navigator.geolocation.getCurrentPosition(async (pos) => {
+        try {
+          const g = await api(`/geo?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`);
+          if (!$("#state")) return;
+          if (g.state) { $("#state").value = g.state; localStorage.setItem("lw_state", g.state); }
+          $("#city").value = g.city || ""; $("#name").value = g.name || "";
+          $("#q").value = ""; run();
+          msg(g.state && g.city ? `You seem to be in ${g.name || g.city}, ${g.city}, ${g.state}. If an area below matches, tap it. Otherwise check the boxes and tap Add my area.` : "We could not tell the exact area. Please fill in the boxes below.");
+          $("#add").scrollIntoView({ behavior: "smooth", block: "center" });
+        } catch (e) { msg(e.message); }
+      }, (err) => msg(err && err.code === 1 ? "Location is turned off for LightWatch. Allow it in your phone settings, or pick your area from the list." : "Could not get your location. Pick your area from the list."),
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
+    };
     $("#add").onclick = async () => {
       $("#err").textContent = "";
       try {
@@ -235,7 +276,17 @@
     if (!id || !sensorBattery) return;
     try { await api(`/areas/${id}/beat`, { method: "POST", body: { charging: sensorBattery.charging } }); localStorage.setItem("lw_sensor_last", String(Date.now())); } catch {}
   }
+  async function nativeEnable(id, name) {
+    await PW.enable({ api: API_ROOT, device: deviceId(), areaId: Number(id), areaName: name || "" });
+    localStorage.setItem("lw_sensor", String(id));
+  }
   async function startSensor() {
+    if (NATIVE) {
+      // Make sure the background watcher is running if this phone is already set up.
+      const id = localStorage.getItem("lw_sensor");
+      if (id) { try { const st = await PW.status(); if (!st.enabled) await nativeEnable(id, ""); } catch {} }
+      return;
+    }
     if (sensorOn || !canSense || !localStorage.getItem("lw_sensor")) return;
     try { sensorBattery = await navigator.getBattery(); } catch { return; }
     sensorOn = true;
@@ -250,12 +301,21 @@
   function stopSensorLoop() { clearInterval(sensorTimer); sensorOn = false; if (sensorBattery) sensorBattery.removeEventListener("chargingchange", sendBeat); }
   function stopSensor() {
     localStorage.removeItem("lw_sensor");
+    if (NATIVE) { try { PW.disable(); } catch {} return; }
     clearInterval(sensorTimer); sensorOn = false;
     if (sensorBattery) sensorBattery.removeEventListener("chargingchange", sendBeat);
     try { wakeLock && wakeLock.release(); } catch {}
   }
   function sensorCard(areaId) {
     const mine = localStorage.getItem("lw_sensor");
+    if (NATIVE) {
+      if (mine === String(areaId)) {
+        return `<div class="card"><h2>Automatic mode is ON</h2><p class="small">This phone reports by itself when the charger is plugged in or removed, even when the app is closed.</p>
+          <p class="muted small" id="pw-status">Checking…</p><button class="ghost" id="pw-bg" style="margin-right:8px">Keep it running</button><button class="ghost danger" id="sens-off">Turn off</button></div>`;
+      }
+      return `<div class="card"><h2>Automatic mode</h2><p class="muted small">Nobody has to tap anything. When you plug in or unplug this phone, LightWatch tells your area the light came or went, even when the app is closed.</p>
+        ${mine ? '<p class="muted small">This phone is already watching another area. Turning this on moves it here.</p>' : ""}<button class="primary" id="sens-on">Turn on automatic mode</button></div>`;
+    }
     if (!canSense) return `<div class="card"><h2>Automatic mode</h2><p class="muted small">Use Chrome on an Android phone to turn a phone left on the charger into a light sensor. iPhones do not allow this in the browser yet.</p></div>`;
     if (mine === String(areaId)) {
       const charging = sensorBattery ? sensorBattery.charging : null;

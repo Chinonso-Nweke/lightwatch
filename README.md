@@ -35,3 +35,11 @@ Each phone's latest report in the last 45 minutes votes, and newer votes weigh m
 ## Roadmap
 
 Push notifications when the app is closed, WhatsApp share cards, outage reports for generator and solar sellers (sponsored listings), more languages.
+
+## Android app (automatic, no tapping)
+
+`mobile/` wraps the website in a Capacitor app and adds a small background service (`mobile/native/java`). Once automatic mode is on, the phone reports by itself when the charger is plugged in or removed, even with the app closed, and keeps changes made while offline (sent later with their real time). It restarts after a reboot or update.
+
+- Download: https://github.com/Chinonso-Nweke/lightwatch/releases/tag/android-latest (built by `.github/workflows/android.yml`).
+- Find my area uses the phone's location. The server turns a rounded position into a state, town and area name through OpenStreetMap (`GET /api/geo`). Nothing is stored.
+- On some phones (Xiaomi, Tecno, Infinix, Samsung) also allow "Autostart" and set battery to "No restrictions" so the system never stops the watcher.

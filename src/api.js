@@ -75,6 +75,36 @@ router.post("/areas", needDevice, rateLimit({ windowMs: 60 * 60 * 1000, max: 20,
   res.status(201).json({ area: await areaSummary(rows[0]) });
 }));
 
+// ---- turn GPS coordinates into a state, town and area name (OpenStreetMap), so nobody has to type them ----
+const geoCache = new Map();
+const pick = (a, keys) => { for (const k of keys) if (a[k]) return String(a[k]); return ""; };
+router.get("/geo", needDevice, rateLimit({ windowMs: 10 * 60 * 1000, max: 30, message: "Too many location lookups. Try again soon." }), wrap(async (req, res) => {
+  const lat = Number(req.query.lat), lon = Number(req.query.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return res.status(400).json({ error: "Missing location." });
+  if (lat < 4 || lat > 14 || lon < 2.6 || lon > 15) return res.status(400).json({ error: "LightWatch covers Nigeria only for now." });
+  // Only about 100 m of precision is ever sent on, and nothing about the phone.
+  const la = lat.toFixed(3), lo = lon.toFixed(3);
+  const key = la + "," + lo;
+  if (geoCache.has(key)) return res.json(geoCache.get(key));
+  let j;
+  try {
+    const r = await fetch(`${process.env.GEO_URL || "https://nominatim.openstreetmap.org/reverse"}?format=jsonv2&addressdetails=1&zoom=16&accept-language=en&lat=${la}&lon=${lo}`, {
+      headers: { "User-Agent": "LightWatch/1.0 (+https://github.com/Chinonso-Nweke/lightwatch)" },
+      signal: AbortSignal.timeout(8000),
+    });
+    j = await r.json();
+  } catch { return res.status(502).json({ error: "Could not work out your area right now. Pick it from the list instead." }); }
+  const a = (j && j.address) || {};
+  let state = pick(a, ["state"]).replace(/\s+State$/i, "").trim();
+  if (/federal capital territory|abuja/i.test(state + " " + pick(a, ["city"]))) state = "FCT Abuja";
+  const city = pick(a, ["city", "town", "municipality", "county", "state_district", "village"]);
+  const name = pick(a, ["suburb", "neighbourhood", "quarter", "residential", "city_district", "hamlet", "village", "road"]) || city;
+  const out = { state: STATES.includes(state) ? state : "", city, name };
+  if (geoCache.size > 2000) geoCache.clear();
+  geoCache.set(key, out);
+  res.json(out);
+}));
+
 async function getArea(id) {
   const { rows } = await pool.query("SELECT * FROM lw_areas WHERE id = $1", [Number(id) || 0]);
   return rows[0];
@@ -136,15 +166,20 @@ router.post("/areas/:id/beat", needDevice,
     if (!area) return res.status(404).json({ error: "Area not found." });
     if (typeof req.body.charging !== "boolean") return res.status(400).json({ error: "Missing charging state." });
     const status = req.body.charging ? "on" : "off";
+    // The Android app can send the moment a change really happened (for example when the phone was offline).
+    const at = Number(req.body.at);
+    const now = Date.now();
+    const when = Number.isFinite(at) && at <= now + 5000 && at > now - 6 * 3600 * 1000 ? Math.min(at, now) : now;
     const { rows } = await pool.query(
       "SELECT status, created_at FROM lw_reports WHERE area_id=$1 AND device=$2 AND source='auto' ORDER BY created_at DESC LIMIT 1",
       [area.id, req.device]);
     const last = rows[0];
-    const age = last ? Date.now() - +new Date(last.created_at) : Infinity;
+    const lastAt = last ? +new Date(last.created_at) : null;
+    const age = lastAt === null ? Infinity : when - lastAt;
     // Store a change straight away, otherwise a refresh every ~5 minutes keeps the vote alive.
     const changed = !last || last.status !== status;
-    if ((changed && age > 3 * 1000) || (!changed && age > 4 * 60 * 1000)) {
-      await pool.query("INSERT INTO lw_reports (area_id, device, status, source) VALUES ($1,$2,$3,'auto')", [area.id, req.device, status]);
+    if (age > 0 && ((changed && age > 3 * 1000) || (!changed && age > 4 * 60 * 1000))) {
+      await pool.query("INSERT INTO lw_reports (area_id, device, status, source, created_at) VALUES ($1,$2,$3,'auto',$4)", [area.id, req.device, status, new Date(when)]);
     }
     await pool.query("INSERT INTO lw_follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
     res.json({ ok: true, area: await areaSummary(area) });

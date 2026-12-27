@@ -1,0 +1,7 @@
+{
+  "appId": "com.lightwatch.app",
+  "appName": "LightWatch",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "android": { "allowMixedContent": false }
+}

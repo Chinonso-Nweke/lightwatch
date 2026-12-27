@@ -20,7 +20,7 @@ app.disable("x-powered-by");
 app.use("/api", (req, res, next) => {
   const origin = req.headers.origin;
   const allowed = (process.env.EXTRA_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (origin && (allowed.includes(origin) || /^https:\/\/lightwatch[a-z0-9-]*\.vercel\.app$/.test(origin))) {
+  if (origin && (allowed.includes(origin) || /^https:\/\/lightwatch[a-z0-9-]*\.vercel\.app$/.test(origin) || origin === "https://localhost")) {
     res.set("Access-Control-Allow-Origin", origin);
     res.set("Vary", "Origin");
     res.set("Access-Control-Allow-Headers", "X-Device, Content-Type");
