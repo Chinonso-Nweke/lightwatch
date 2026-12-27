@@ -12,7 +12,7 @@ async function call(method, path, device, body) {
   return { s: r.status, j };
 }
 (async () => {
-  await pool.query("TRUNCATE reports, follows, gen_logs, areas RESTART IDENTITY CASCADE");
+  await pool.query("TRUNCATE lw_reports, lw_follows, lw_gen_logs, lw_areas RESTART IDENTITY CASCADE");
   ok((await call("GET", "/health")).j.ok, "health");
   ok((await call("GET", "/states")).j.states.length === 37, "37 states incl. FCT");
 
@@ -40,8 +40,8 @@ async function call(method, path, device, body) {
   ok(r.j.live.status === "off" && r.j.live.confidence === "high" && r.j.live.devices === 4, "four phones: high confidence");
 
   // Backdate history: light on for a day, then off, to test stats.
-  await pool.query("TRUNCATE reports");
-  const insert = (area, d, s, minAgo) => pool.query("INSERT INTO reports (area_id, device, status, created_at) VALUES ($1,$2,$3, now() - ($4||' minutes')::interval)", [area, d, s, String(minAgo)]);
+  await pool.query("TRUNCATE lw_reports");
+  const insert = (area, d, s, minAgo) => pool.query("INSERT INTO lw_reports (area_id, device, status, created_at) VALUES ($1,$2,$3, now() - ($4||' minutes')::interval)", [area, d, s, String(minAgo)]);
   for (const [dv, st, ago] of [["h1","on",600],["h1","on",500],["h1","on",400],["h1","on",300],["h1","off",200],["h1","off",150],["h2","off",140],["h1","on",30],["h2","on",20]]) await insert(id, dv, st, ago);
   r = await call("GET", `/areas/${id}`);
   ok(r.j.live.status === "on", "live status follows the newest agreement");
@@ -71,18 +71,18 @@ async function call(method, path, device, body) {
   ok((await call("GET", "/generator", dev(1))).j.entries.length === 1, "I can delete my own entry");
 
   // automatic sensor
-  await pool.query("TRUNCATE reports");
+  await pool.query("TRUNCATE lw_reports");
   r = await call("POST", `/areas/${id}/beat`, dev(5), { charging: "yes" });
   ok(r.s === 400, "beat needs a true/false charging state");
   r = await call("POST", `/areas/${id}/beat`, dev(5), { charging: true });
   ok(r.s === 200 && r.j.area.status === "on" && r.j.area.confidence === "medium", "one sensor phone charging: light on, medium confidence");
   await call("POST", `/areas/${id}/beat`, dev(5), { charging: true });
-  let n = (await pool.query("SELECT count(*)::int n FROM reports WHERE source='auto'")).rows[0].n;
+  let n = (await pool.query("SELECT count(*)::int n FROM lw_reports WHERE source='auto'")).rows[0].n;
   ok(n === 1, "repeat beats within minutes do not pile up rows");
-  await pool.query("UPDATE reports SET created_at = now() - interval '2 minutes'");
+  await pool.query("UPDATE lw_reports SET created_at = now() - interval '2 minutes'");
   r = await call("POST", `/areas/${id}/beat`, dev(5), { charging: false });
   ok(r.j.area.status === "off", "unplugged: light is off straight away");
-  n = (await pool.query("SELECT count(*)::int n FROM reports WHERE source='auto'")).rows[0].n;
+  n = (await pool.query("SELECT count(*)::int n FROM lw_reports WHERE source='auto'")).rows[0].n;
   ok(n === 2, "a change is stored");
 
   r = await call("GET", "/leaderboard?state=Enugu&city=Enugu");

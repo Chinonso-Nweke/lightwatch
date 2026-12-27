@@ -9,7 +9,7 @@ let fails = 0;
 const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) fails++; };
 (async () => {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-  await pool.query("TRUNCATE reports, follows, gen_logs, areas RESTART IDENTITY CASCADE");
+  await pool.query("TRUNCATE lw_reports, lw_follows, lw_gen_logs, lw_areas RESTART IDENTITY CASCADE");
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
   // Pretend to be an Android phone whose charger can be plugged and unplugged.
@@ -43,10 +43,10 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) fails++
   await page.waitForSelector("text=You can report again");
   ok(true, "second report within a minute is politely refused");
   // Pretend neighbours reported a recent history.
-  const { rows } = await pool.query("SELECT id FROM areas");
+  const { rows } = await pool.query("SELECT id FROM lw_areas");
   const id = rows[0].id;
   const hist = [["a","on",700],["b","on",650],["a","off",420],["b","off",400],["c","off",390],["a","on",200],["b","on",190],["c","on",185],["d","on",60],["a","off",20],["b","off",15],["c","off",10]];
-  for (const [d, s, m] of hist) await pool.query("INSERT INTO reports (area_id, device, status, created_at) VALUES ($1,$2,$3, now() - ($4||' minutes')::interval)", [id, d, s, String(m)]);
+  for (const [d, s, m] of hist) await pool.query("INSERT INTO lw_reports (area_id, device, status, created_at) VALUES ($1,$2,$3, now() - ($4||' minutes')::interval)", [id, d, s, String(m)]);
   await page.reload();
   await page.waitForSelector(".hero");
   await page.waitForTimeout(600);
@@ -58,12 +58,12 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) fails++
   await page.click("#sens-on");
   await page.waitForSelector("text=Automatic mode is ON");
   await page.waitForTimeout(800);
-  let st = (await pool.query("SELECT status, source FROM reports WHERE source='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];
+  let st = (await pool.query("SELECT status, source FROM lw_reports WHERE source='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];
   ok(st && st.status === "on", "sensor phone on the charger reports light ON by itself");
   await page.waitForTimeout(3500);
   await page.evaluate(() => { __bat.charging = false; __bat.dispatchEvent(new Event("chargingchange")); });
   await page.waitForTimeout(800);
-  st = (await pool.query("SELECT status FROM reports WHERE source='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];
+  st = (await pool.query("SELECT status FROM lw_reports WHERE source='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];
   ok(st && st.status === "off", "unplugging reports light OFF by itself");
   await page.click(".tabs >> text=My areas");
   await page.waitForSelector(".area");

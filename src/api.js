@@ -27,7 +27,7 @@ const titleCase = (s) => s.toLowerCase().replace(/(^|[\s-])([a-z])/g, (m, a, b) 
 
 async function recentReports(areaId, days) {
   const { rows } = await pool.query(
-    `SELECT device, status, source, created_at FROM reports
+    `SELECT device, status, source, created_at FROM lw_reports
      WHERE area_id = $1 AND created_at > now() - ($2 || ' days')::interval
      ORDER BY created_at`,
     [areaId, String(days)]
@@ -53,7 +53,7 @@ router.get("/areas", wrap(async (req, res) => {
   let where = "TRUE";
   if (state) { params.push(state); where += ` AND state = $${params.length}`; }
   if (q) { params.push("%" + q + "%"); where += ` AND (lower(name) LIKE $${params.length} OR lower(city) LIKE $${params.length})`; }
-  const { rows } = await pool.query(`SELECT * FROM areas WHERE ${where} ORDER BY city, name LIMIT 40`, params);
+  const { rows } = await pool.query(`SELECT * FROM lw_areas WHERE ${where} ORDER BY city, name LIMIT 40`, params);
   const out = [];
   for (const a of rows) out.push(await areaSummary(a));
   res.json({ areas: out });
@@ -67,16 +67,16 @@ router.post("/areas", needDevice, rateLimit({ windowMs: 60 * 60 * 1000, max: 20,
   if (city.length < 2 || name.length < 2) return res.status(400).json({ error: "Enter the town or city and the area or street name." });
   const key = keyOf(state, city, name);
   const { rows } = await pool.query(
-    `INSERT INTO areas (state, city, name, key) VALUES ($1,$2,$3,$4)
+    `INSERT INTO lw_areas (state, city, name, key) VALUES ($1,$2,$3,$4)
      ON CONFLICT (key) DO UPDATE SET key = EXCLUDED.key RETURNING *`,
     [state, city, name, key]
   );
-  await pool.query("INSERT INTO follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, rows[0].id]);
+  await pool.query("INSERT INTO lw_follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, rows[0].id]);
   res.status(201).json({ area: await areaSummary(rows[0]) });
 }));
 
 async function getArea(id) {
-  const { rows } = await pool.query("SELECT * FROM areas WHERE id = $1", [Number(id) || 0]);
+  const { rows } = await pool.query("SELECT * FROM lw_areas WHERE id = $1", [Number(id) || 0]);
   return rows[0];
 }
 
@@ -115,15 +115,15 @@ router.post("/areas/:id/report", needDevice,
     if (!status) return res.status(400).json({ error: "Say whether the light is on or off." });
     // One report per phone per area every 90 seconds, so nobody can flood a street.
     const { rows: recent } = await pool.query(
-      "SELECT status, created_at FROM reports WHERE area_id=$1 AND device=$2 ORDER BY created_at DESC LIMIT 1",
+      "SELECT status, created_at FROM lw_reports WHERE area_id=$1 AND device=$2 ORDER BY created_at DESC LIMIT 1",
       [area.id, req.device]
     );
     if (recent[0]) {
       const age = Date.now() - +new Date(recent[0].created_at);
       if (age < 90 * 1000) return res.status(429).json({ error: "Thanks! Your last report was just now. You can report again in a minute." });
     }
-    await pool.query("INSERT INTO reports (area_id, device, status) VALUES ($1,$2,$3)", [area.id, req.device, status]);
-    await pool.query("INSERT INTO follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
+    await pool.query("INSERT INTO lw_reports (area_id, device, status) VALUES ($1,$2,$3)", [area.id, req.device, status]);
+    await pool.query("INSERT INTO lw_follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
     res.status(201).json({ ok: true, area: await areaSummary(area) });
   }));
 
@@ -137,23 +137,23 @@ router.post("/areas/:id/beat", needDevice,
     if (typeof req.body.charging !== "boolean") return res.status(400).json({ error: "Missing charging state." });
     const status = req.body.charging ? "on" : "off";
     const { rows } = await pool.query(
-      "SELECT status, created_at FROM reports WHERE area_id=$1 AND device=$2 AND source='auto' ORDER BY created_at DESC LIMIT 1",
+      "SELECT status, created_at FROM lw_reports WHERE area_id=$1 AND device=$2 AND source='auto' ORDER BY created_at DESC LIMIT 1",
       [area.id, req.device]);
     const last = rows[0];
     const age = last ? Date.now() - +new Date(last.created_at) : Infinity;
     // Store a change straight away, otherwise a refresh every ~5 minutes keeps the vote alive.
     const changed = !last || last.status !== status;
     if ((changed && age > 3 * 1000) || (!changed && age > 4 * 60 * 1000)) {
-      await pool.query("INSERT INTO reports (area_id, device, status, source) VALUES ($1,$2,$3,'auto')", [area.id, req.device, status]);
+      await pool.query("INSERT INTO lw_reports (area_id, device, status, source) VALUES ($1,$2,$3,'auto')", [area.id, req.device, status]);
     }
-    await pool.query("INSERT INTO follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
+    await pool.query("INSERT INTO lw_follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
     res.json({ ok: true, area: await areaSummary(area) });
   }));
 
 // ---- my areas ----
 router.get("/me", needDevice, wrap(async (req, res) => {
   const { rows } = await pool.query(
-    "SELECT a.* FROM follows f JOIN areas a ON a.id = f.area_id WHERE f.device = $1 ORDER BY f.created_at", [req.device]);
+    "SELECT a.* FROM lw_follows f JOIN lw_areas a ON a.id = f.area_id WHERE f.device = $1 ORDER BY f.created_at", [req.device]);
   const areas = [];
   for (const a of rows) areas.push(await areaSummary(a));
   res.json({ areas });
@@ -161,13 +161,13 @@ router.get("/me", needDevice, wrap(async (req, res) => {
 router.post("/follow/:id", needDevice, wrap(async (req, res) => {
   const area = await getArea(req.params.id);
   if (!area) return res.status(404).json({ error: "Area not found." });
-  const { rows } = await pool.query("SELECT count(*)::int AS n FROM follows WHERE device=$1", [req.device]);
+  const { rows } = await pool.query("SELECT count(*)::int AS n FROM lw_follows WHERE device=$1", [req.device]);
   if (rows[0].n >= 10) return res.status(400).json({ error: "You can follow up to 10 areas." });
-  await pool.query("INSERT INTO follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
+  await pool.query("INSERT INTO lw_follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
   res.json({ ok: true });
 }));
 router.delete("/follow/:id", needDevice, wrap(async (req, res) => {
-  await pool.query("DELETE FROM follows WHERE device=$1 AND area_id=$2", [req.device, Number(req.params.id) || 0]);
+  await pool.query("DELETE FROM lw_follows WHERE device=$1 AND area_id=$2", [req.device, Number(req.params.id) || 0]);
   res.json({ ok: true });
 }));
 
@@ -179,7 +179,7 @@ router.get("/leaderboard", wrap(async (req, res) => {
   let where = "TRUE";
   if (state) { params.push(state); where += ` AND state = $${params.length}`; }
   if (city) { params.push(city.toLowerCase()); where += ` AND lower(city) = $${params.length}`; }
-  const { rows } = await pool.query(`SELECT * FROM areas WHERE ${where} LIMIT 100`, params);
+  const { rows } = await pool.query(`SELECT * FROM lw_areas WHERE ${where} LIMIT 100`, params);
   const board = [];
   for (const a of rows) {
     const spans = power.timeline(await recentReports(a.id, 7));
@@ -196,7 +196,7 @@ router.get("/leaderboard", wrap(async (req, res) => {
 router.get("/generator", needDevice, wrap(async (req, res) => {
   const { rows } = await pool.query(
     `SELECT id, to_char(day,'YYYY-MM-DD') AS day, hours::float, litres::float, price_per_litre::float
-     FROM gen_logs WHERE device=$1 ORDER BY day DESC, id DESC LIMIT 200`, [req.device]);
+     FROM lw_gen_logs WHERE device=$1 ORDER BY day DESC, id DESC LIMIT 200`, [req.device]);
   const months = {};
   for (const r of rows) {
     const m = r.day.slice(0, 7);
@@ -216,20 +216,20 @@ router.post("/generator", needDevice, wrap(async (req, res) => {
   if (!(litres >= 0 && litres <= 500)) return res.status(400).json({ error: "Litres must be between 0 and 500." });
   if (!(price >= 0 && price <= 100000)) return res.status(400).json({ error: "Enter the price per litre in naira." });
   const { rows } = await pool.query(
-    "INSERT INTO gen_logs (device, day, hours, litres, price_per_litre) VALUES ($1,$2,$3,$4,$5) RETURNING id",
+    "INSERT INTO lw_gen_logs (device, day, hours, litres, price_per_litre) VALUES ($1,$2,$3,$4,$5) RETURNING id",
     [req.device, day, hours, litres, price]);
   res.status(201).json({ id: rows[0].id });
 }));
 router.delete("/generator/:id", needDevice, wrap(async (req, res) => {
-  await pool.query("DELETE FROM gen_logs WHERE id=$1 AND device=$2", [Number(req.params.id) || 0, req.device]);
+  await pool.query("DELETE FROM lw_gen_logs WHERE id=$1 AND device=$2", [Number(req.params.id) || 0, req.device]);
   res.json({ ok: true });
 }));
 
 // Remove everything tied to this phone.
 router.delete("/me", needDevice, wrap(async (req, res) => {
-  await pool.query("DELETE FROM follows WHERE device=$1", [req.device]);
-  await pool.query("DELETE FROM gen_logs WHERE device=$1", [req.device]);
-  await pool.query("DELETE FROM reports WHERE device=$1", [req.device]);
+  await pool.query("DELETE FROM lw_follows WHERE device=$1", [req.device]);
+  await pool.query("DELETE FROM lw_gen_logs WHERE device=$1", [req.device]);
+  await pool.query("DELETE FROM lw_reports WHERE device=$1", [req.device]);
   res.json({ ok: true });
 }));
 
