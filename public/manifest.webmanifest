@@ -1,0 +1,10 @@
+{
+  "name": "LightWatch",
+  "short_name": "LightWatch",
+  "description": "Live power status for your street, from your neighbours.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d1514",
+  "theme_color": "#0d1514",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

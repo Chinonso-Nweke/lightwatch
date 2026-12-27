@@ -1,0 +1,126 @@
+// The maths of "is the light on?" Kept free of the database so it can be tested on its own.
+const MIN = 60 * 1000;
+const VOTE_WINDOW = 45 * MIN; // a report counts for this long
+const STALE_AFTER = 3 * 60 * MIN; // with no report for this long, we say "unknown"
+
+// Each device's latest report inside the window votes. Newer votes weigh more.
+function vote(reports, at) {
+  const latest = new Map();
+  for (const r of reports) {
+    const t = +new Date(r.created_at);
+    if (t > at || at - t > VOTE_WINDOW) continue;
+    const prev = latest.get(r.device);
+    if (!prev || t > prev.t) latest.set(r.device, { t, status: r.status });
+  }
+  let on = 0, off = 0;
+  for (const v of latest.values()) {
+    const w = Math.exp(-(at - v.t) / (VOTE_WINDOW / 2));
+    if (v.status === "on") on += w; else off += w;
+  }
+  return { on, off, devices: latest.size };
+}
+
+function confidenceFor(devices) {
+  if (devices >= 4) return "high";
+  if (devices >= 2) return "medium";
+  if (devices === 1) return "low";
+  return "none";
+}
+
+// reports: array of { device, status, created_at } in any order. Returns the live picture.
+function liveStatus(reports, now = Date.now()) {
+  const sorted = [...reports].sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at));
+  const last = sorted[sorted.length - 1];
+  const lastAt = last ? +new Date(last.created_at) : 0;
+  const v = vote(sorted, now);
+  let status = "unknown";
+  if (v.devices > 0 && v.on !== v.off) status = v.on > v.off ? "on" : "off";
+  else if (last && now - lastAt <= STALE_AFTER) status = last.status;
+  if (!last || now - lastAt > STALE_AFTER) status = "unknown";
+
+  // Walk back to find when the current status began.
+  const tl = timeline(sorted, now);
+  const cur = tl.length ? tl[tl.length - 1] : null;
+  const since = status !== "unknown" && cur && cur.status === status ? cur.from : null;
+  return {
+    status,
+    confidence: status === "unknown" ? "none" : confidenceFor(v.devices),
+    devices: v.devices,
+    lastReportAt: last ? new Date(lastAt).toISOString() : null,
+    since: since ? new Date(since).toISOString() : null,
+  };
+}
+
+// Turn raw reports into spans of known state: [{status, from, to}], where "to" is the end
+// of the span (the next flip, or the last report plus the staleness limit, or now).
+function timeline(reports, now = Date.now()) {
+  const sorted = [...reports].sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at));
+  const spans = [];
+  let state = null;
+  let lastSeen = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const t = +new Date(sorted[i].created_at);
+    // Close the current span if nobody reported for too long before this report.
+    if (state && t - lastSeen > STALE_AFTER) {
+      spans[spans.length - 1].to = lastSeen + STALE_AFTER;
+      state = null;
+    }
+    const v = vote(sorted.slice(0, i + 1), t);
+    const next = v.on === v.off ? (state || sorted[i].status) : v.on > v.off ? "on" : "off";
+    if (next !== state) {
+      if (state) spans[spans.length - 1].to = t;
+      spans.push({ status: next, from: t, to: null });
+      state = next;
+    }
+    lastSeen = t;
+  }
+  if (spans.length) {
+    const open = spans[spans.length - 1];
+    if (open.to === null) open.to = state ? Math.min(now, lastSeen + STALE_AFTER) : now;
+  }
+  return spans.filter((s) => s.to > s.from);
+}
+
+// Hours of light per local day (Nigeria is UTC+1, no daylight saving) for the last `days` days.
+function dailyHours(spans, days, now = Date.now(), tzMin = 60) {
+  const DAY = 24 * 60 * MIN;
+  const startOfToday = Math.floor((now + tzMin * MIN) / DAY) * DAY - tzMin * MIN;
+  const out = [];
+  for (let d = days - 1; d >= 0; d--) {
+    const from = startOfToday - d * DAY;
+    const to = Math.min(from + DAY, now);
+    let on = 0, known = 0;
+    for (const s of spans) {
+      const a = Math.max(s.from, from), b = Math.min(s.to, to);
+      if (b > a) { known += b - a; if (s.status === "on") on += b - a; }
+    }
+    const date = new Date(from + tzMin * MIN).toISOString().slice(0, 10);
+    out.push({ date, lightHours: round(on / 3600000), knownHours: round(known / 3600000) });
+  }
+  return out;
+}
+
+// For each hour of the day, how often was the light on (only counting time we know about)?
+function hourlyPattern(spans, days, now = Date.now(), tzMin = 60) {
+  const HOUR = 60 * MIN;
+  const from = now - days * 24 * HOUR;
+  const on = Array(24).fill(0), known = Array(24).fill(0);
+  for (const s of spans) {
+    let t = Math.max(s.from, from);
+    const end = Math.min(s.to, now);
+    while (t < end) {
+      const hourEnd = Math.floor((t + tzMin * MIN) / HOUR) * HOUR + HOUR - tzMin * MIN;
+      const seg = Math.min(hourEnd, end) - t;
+      const h = new Date(t + tzMin * MIN).getUTCHours();
+      known[h] += seg;
+      if (s.status === "on") on[h] += seg;
+      t += seg;
+    }
+  }
+  // Fewer than 3 hours of knowledge for an hour of the day is too thin to quote.
+  return on.map((o, h) => (known[h] >= 3 * HOUR ? Math.round((o / known[h]) * 100) : null));
+}
+
+function round(n) { return Math.round(n * 10) / 10; }
+
+module.exports = { liveStatus, timeline, dailyHours, hourlyPattern, confidenceFor, VOTE_WINDOW, STALE_AFTER };
