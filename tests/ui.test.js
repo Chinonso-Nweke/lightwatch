@@ -12,6 +12,11 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) fails++
   await pool.query("TRUNCATE reports, follows, gen_logs, areas RESTART IDENTITY CASCADE");
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
+  // Pretend to be an Android phone whose charger can be plugged and unplugged.
+  await ctx.addInitScript(() => {
+    const bat = new EventTarget(); bat.charging = true; window.__bat = bat;
+    navigator.getBattery = () => Promise.resolve(bat);
+  });
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -49,6 +54,16 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) fails++
   ok(/Recent changes/.test(await page.textContent("body")) && (await page.$$(".event")).length >= 3, "history shows several changes");
   ok((await page.$$(".heat i")).length === 24, "24-hour heat strip drawn");
 
+  // automatic sensor mode
+  await page.click("#sens-on");
+  await page.waitForSelector("text=Automatic mode is ON");
+  await page.waitForTimeout(800);
+  let st = (await pool.query("SELECT status, source FROM reports WHERE source='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];
+  ok(st && st.status === "on", "sensor phone on the charger reports light ON by itself");
+  await page.evaluate(() => { __bat.charging = false; __bat.dispatchEvent(new Event("chargingchange")); });
+  await page.waitForTimeout(800);
+  st = (await pool.query("SELECT status FROM reports WHERE source='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];
+  ok(st && st.status === "off", "unplugging reports light OFF by itself");
   await page.click(".tabs >> text=My areas");
   await page.waitForSelector(".area");
   ok(/Ifo Layout/.test(await page.textContent("body")), "area is in my areas");

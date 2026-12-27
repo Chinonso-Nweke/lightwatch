@@ -130,6 +130,7 @@
         <div class="heat-lbl"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>11pm</span></div>
         <p class="muted small" style="margin:8px 0 0">Green means light is usually on, red means usually off, grey means not enough reports yet.</p></div>
       <div class="card"><h2>Recent changes</h2>${events}</div>
+      ${sensorCard(id)}
       <p><button class="ghost ${following ? "danger" : ""}" id="fol">${following ? "Stop following this area" : "Follow this area"}</button></p>`, "home");
     const rep = async (status) => {
       try { await api(`/areas/${id}/report`, { method: "POST", body: { status } }); toast("Thanks! Your report helps your neighbours."); viewArea(id); }
@@ -137,6 +138,9 @@
     };
     $("#ron").onclick = () => rep("on");
     $("#roff").onclick = () => rep("off");
+    const son = $("#sens-on"), soff = $("#sens-off");
+    if (son) son.onclick = async () => { localStorage.setItem("lw_sensor", String(id)); stopSensorLoop(); await startSensor(); toast("Automatic mode is on. Keep this phone plugged in."); viewArea(id); };
+    if (soff) soff.onclick = () => { stopSensor(); toast("Automatic mode is off."); viewArea(id); };
     $("#fol").onclick = async () => { try { await api("/follow/" + id, { method: following ? "DELETE" : "POST" }); viewArea(id); } catch (e) { toast(e.message); } };
   }
 
@@ -222,6 +226,46 @@
     $("#wipe").onclick = async () => { if (confirm("Delete your reports, followed areas and generator log? This cannot be undone.")) { await api("/me", { method: "DELETE" }); toast("Deleted."); location.hash = "#/"; viewHome(); } };
   }
 
+
+  // ---- light sensor mode: a phone left on the charger reports power automatically ----
+  const canSense = "getBattery" in navigator;
+  let sensorOn = false, sensorBattery = null, sensorTimer = null, wakeLock = null;
+  async function sendBeat() {
+    const id = localStorage.getItem("lw_sensor");
+    if (!id || !sensorBattery) return;
+    try { await api(`/areas/${id}/beat`, { method: "POST", body: { charging: sensorBattery.charging } }); localStorage.setItem("lw_sensor_last", String(Date.now())); } catch {}
+  }
+  async function startSensor() {
+    if (sensorOn || !canSense || !localStorage.getItem("lw_sensor")) return;
+    try { sensorBattery = await navigator.getBattery(); } catch { return; }
+    sensorOn = true;
+    sensorBattery.addEventListener("chargingchange", sendBeat);
+    sendBeat();
+    sensorTimer = setInterval(sendBeat, 5 * 60 * 1000);
+    try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+    document.addEventListener("visibilitychange", async () => {
+      if (document.visibilityState === "visible" && localStorage.getItem("lw_sensor")) { sendBeat(); try { wakeLock = await navigator.wakeLock.request("screen"); } catch {} }
+    });
+  }
+  function stopSensorLoop() { clearInterval(sensorTimer); sensorOn = false; if (sensorBattery) sensorBattery.removeEventListener("chargingchange", sendBeat); }
+  function stopSensor() {
+    localStorage.removeItem("lw_sensor");
+    clearInterval(sensorTimer); sensorOn = false;
+    if (sensorBattery) sensorBattery.removeEventListener("chargingchange", sendBeat);
+    try { wakeLock && wakeLock.release(); } catch {}
+  }
+  function sensorCard(areaId) {
+    const mine = localStorage.getItem("lw_sensor");
+    if (!canSense) return `<div class="card"><h2>Automatic mode</h2><p class="muted small">Use Chrome on an Android phone to turn a phone left on the charger into a light sensor. iPhones do not allow this in the browser yet.</p></div>`;
+    if (mine === String(areaId)) {
+      const charging = sensorBattery ? sensorBattery.charging : null;
+      return `<div class="card"><h2>Automatic mode is ON</h2><p class="small">This phone is the light sensor for this area. ${charging === null ? "" : charging ? "It is charging, so the light is on." : "It is on battery, so the light is off."}</p>
+        <p class="muted small">Leave it plugged in and keep LightWatch open on this screen. It sends an update every few minutes and when you plug or unplug it.</p><button class="ghost danger" id="sens-off">Turn off</button></div>`;
+    }
+    return `<div class="card"><h2>Automatic mode</h2><p class="muted small">Do not want to tap? Leave a phone plugged in at home with LightWatch open and it tells your neighbours when the light goes and comes back, with no effort from you.</p>
+      ${mine ? '<p class="muted small">This phone is already the sensor for another area. Turning this on moves it here.</p>' : ""}<button class="primary" id="sens-on">Use this phone as the light sensor</button></div>`;
+  }
+
   // ---- alerts while the app is open ----
   let known = {}, timer;
   function watch(areas) {
@@ -262,5 +306,6 @@
   }
   window.addEventListener("hashchange", route);
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  startSensor();
   route();
 })();

@@ -27,7 +27,7 @@ const titleCase = (s) => s.toLowerCase().replace(/(^|[\s-])([a-z])/g, (m, a, b) 
 
 async function recentReports(areaId, days) {
   const { rows } = await pool.query(
-    `SELECT device, status, created_at FROM reports
+    `SELECT device, status, source, created_at FROM reports
      WHERE area_id = $1 AND created_at > now() - ($2 || ' days')::interval
      ORDER BY created_at`,
     [areaId, String(days)]
@@ -125,6 +125,29 @@ router.post("/areas/:id/report", needDevice,
     await pool.query("INSERT INTO reports (area_id, device, status) VALUES ($1,$2,$3)", [area.id, req.device, status]);
     await pool.query("INSERT INTO follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
     res.status(201).json({ ok: true, area: await areaSummary(area) });
+  }));
+
+
+// ---- automatic sensor: a phone left plugged in tells us whether mains power is there ----
+router.post("/areas/:id/beat", needDevice,
+  rateLimit({ windowMs: 10 * 60 * 1000, max: 120, message: "Too many updates. Wait a few minutes." }),
+  wrap(async (req, res) => {
+    const area = await getArea(req.params.id);
+    if (!area) return res.status(404).json({ error: "Area not found." });
+    if (typeof req.body.charging !== "boolean") return res.status(400).json({ error: "Missing charging state." });
+    const status = req.body.charging ? "on" : "off";
+    const { rows } = await pool.query(
+      "SELECT status, created_at FROM reports WHERE area_id=$1 AND device=$2 AND source='auto' ORDER BY created_at DESC LIMIT 1",
+      [area.id, req.device]);
+    const last = rows[0];
+    const age = last ? Date.now() - +new Date(last.created_at) : Infinity;
+    // Store a change straight away, otherwise a refresh every ~5 minutes keeps the vote alive.
+    const changed = !last || last.status !== status;
+    if ((changed && age > 3 * 1000) || (!changed && age > 4 * 60 * 1000)) {
+      await pool.query("INSERT INTO reports (area_id, device, status, source) VALUES ($1,$2,$3,'auto')", [area.id, req.device, status]);
+    }
+    await pool.query("INSERT INTO follows (device, area_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.device, area.id]);
+    res.json({ ok: true, area: await areaSummary(area) });
   }));
 
 // ---- my areas ----

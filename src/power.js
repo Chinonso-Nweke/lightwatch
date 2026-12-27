@@ -10,14 +10,17 @@ function vote(reports, at) {
     const t = +new Date(r.created_at);
     if (t > at || at - t > VOTE_WINDOW) continue;
     const prev = latest.get(r.device);
-    if (!prev || t > prev.t) latest.set(r.device, { t, status: r.status });
+    if (!prev || t > prev.t) latest.set(r.device, { t, status: r.status, auto: r.source === "auto" });
   }
-  let on = 0, off = 0;
+  let on = 0, off = 0, devices = 0;
   for (const v of latest.values()) {
-    const w = Math.exp(-(at - v.t) / (VOTE_WINDOW / 2));
+    // A phone left plugged in as a light sensor is steadier than a one-off tap, so it counts double.
+    const k = v.auto ? 2 : 1;
+    const w = k * Math.exp(-(at - v.t) / (VOTE_WINDOW / 2));
+    devices += k;
     if (v.status === "on") on += w; else off += w;
   }
-  return { on, off, devices: latest.size };
+  return { on, off, devices };
 }
 
 function confidenceFor(devices) {

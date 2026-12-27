@@ -23,6 +23,7 @@ async function init() {
       status TEXT NOT NULL CHECK (status IN ('on','off')),
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE reports ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual';
     CREATE INDEX IF NOT EXISTS reports_area_time ON reports (area_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS reports_device_time ON reports (device, created_at DESC);
     CREATE TABLE IF NOT EXISTS follows (

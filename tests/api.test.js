@@ -70,6 +70,21 @@ async function call(method, path, device, body) {
   await call("DELETE", `/generator/${r.j.entries[0].id}`, dev(1));
   ok((await call("GET", "/generator", dev(1))).j.entries.length === 1, "I can delete my own entry");
 
+  // automatic sensor
+  await pool.query("TRUNCATE reports");
+  r = await call("POST", `/areas/${id}/beat`, dev(5), { charging: "yes" });
+  ok(r.s === 400, "beat needs a true/false charging state");
+  r = await call("POST", `/areas/${id}/beat`, dev(5), { charging: true });
+  ok(r.s === 200 && r.j.area.status === "on" && r.j.area.confidence === "medium", "one sensor phone charging: light on, medium confidence");
+  await call("POST", `/areas/${id}/beat`, dev(5), { charging: true });
+  let n = (await pool.query("SELECT count(*)::int n FROM reports WHERE source='auto'")).rows[0].n;
+  ok(n === 1, "repeat beats within minutes do not pile up rows");
+  await pool.query("UPDATE reports SET created_at = now() - interval '2 minutes'");
+  r = await call("POST", `/areas/${id}/beat`, dev(5), { charging: false });
+  ok(r.j.area.status === "off", "unplugged: light is off straight away");
+  n = (await pool.query("SELECT count(*)::int n FROM reports WHERE source='auto'")).rows[0].n;
+  ok(n === 2, "a change is stored");
+
   r = await call("GET", "/leaderboard?state=Enugu&city=Enugu");
   ok(Array.isArray(r.j.board), "leaderboard responds");
   r = await call("DELETE", "/me", dev(1));
