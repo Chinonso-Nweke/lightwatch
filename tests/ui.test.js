@@ -60,6 +60,7 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) fails++
   await page.waitForTimeout(800);
   let st = (await pool.query("SELECT status, source FROM reports WHERE source='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];
   ok(st && st.status === "on", "sensor phone on the charger reports light ON by itself");
+  await page.waitForTimeout(3500);
   await page.evaluate(() => { __bat.charging = false; __bat.dispatchEvent(new Event("chargingchange")); });
   await page.waitForTimeout(800);
   st = (await pool.query("SELECT status FROM reports WHERE source='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];
