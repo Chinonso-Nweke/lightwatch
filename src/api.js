@@ -110,6 +110,23 @@ async function getArea(id) {
   return rows[0];
 }
 
+// ---- power quality report: cuts, longest outage, worst hours (for the proof sheet) ----
+router.get("/areas/:id/quality", wrap(async (req, res) => {
+  const area = await getArea(req.params.id);
+  if (!area) return res.status(404).json({ error: "Area not found." });
+  const days = [7, 14, 30].includes(Number(req.query.days)) ? Number(req.query.days) : 7;
+  const reports = await recentReports(area.id, days + 1);
+  const spans = power.timeline(reports);
+  const list = power.quality(spans, days);
+  const pattern = power.hourlyPattern(spans, days);
+  const worst = pattern.map((p, h) => ({ h, p })).filter((x) => x.p !== null).sort((a, b) => a.p - b.p).slice(0, 3).filter((x) => x.p < 70).map((x) => x.h);
+  const devices = new Set(reports.map((r) => r.device)).size;
+  res.json({
+    area: { id: area.id, state: area.state, city: area.city, name: area.name },
+    days, list, worstHours: worst, devices, generatedAt: new Date().toISOString(),
+  });
+}));
+
 router.get("/areas/:id", wrap(async (req, res) => {
   const area = await getArea(req.params.id);
   if (!area) return res.status(404).json({ error: "Area not found." });

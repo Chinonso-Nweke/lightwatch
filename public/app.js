@@ -134,6 +134,7 @@
         <div class="heat-lbl"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>11pm</span></div>
         <p class="muted small" style="margin:8px 0 0">Green means light is usually on, red means usually off, grey means not enough reports yet.</p></div>
       <div class="card"><h2>Recent changes</h2>${events}</div>
+      <div class="card"><h2>Is your DisCo keeping its promise?</h2><p class="muted small" style="margin-top:0">Cuts per day, longest outage and hours against your Band, with a sheet you can print or share.</p><a href="#/report/${id}"><button class="primary">Open the power report</button></a></div>
       ${sensorCard(id)}
       <p><button class="ghost ${following ? "danger" : ""}" id="fol">${following ? "Stop following this area" : "Follow this area"}</button></p>`, "home");
     const rep = async (status) => {
@@ -212,6 +213,63 @@
         const { area } = await api("/areas", { method: "POST", body: { state: $("#state").value, city: $("#city").value, name: $("#name").value } });
         location.hash = "#/area/" + area.id;
       } catch (e) { $("#err").textContent = e.message; }
+    };
+  }
+
+  // ---- power report and proof sheet ----
+  const BANDS = { A: 20, B: 16, C: 12, D: 8, E: 4 };
+  const hh = (h) => (h === 0 ? "12am" : h < 12 ? h + "am" : h === 12 ? "12pm" : h - 12 + "pm");
+  async function viewReport(id) {
+    shell('<p class="muted">Loading…</p>', "home");
+    const days = [7, 14, 30].includes(Number(localStorage.getItem("lw_rdays"))) ? Number(localStorage.getItem("lw_rdays")) : 7;
+    const band = BANDS[localStorage.getItem("lw_band")] ? localStorage.getItem("lw_band") : "C";
+    const q = await api(`/areas/${id}/quality?days=${days}`);
+    const promise = BANDS[band];
+    // a day counts only when most of it is known, and its light is scaled to 24 hours
+    const rows = q.list.map((d) => {
+      const enough = d.knownHours >= 12;
+      const light = enough ? Math.round((d.lightHours / d.knownHours) * 24 * 10) / 10 : null;
+      return { ...d, enough, light, gap: light === null ? null : Math.round((promise - light) * 10) / 10 };
+    });
+    const good = rows.filter((r) => r.enough);
+    const avg = good.length ? Math.round((good.reduce((a, r) => a + r.light, 0) / good.length) * 10) / 10 : null;
+    const missed = good.filter((r) => r.light < promise).length;
+    const cuts = good.reduce((a, r) => a + r.cuts, 0);
+    const longest = good.reduce((a, r) => Math.max(a, r.longestOffMin), 0);
+    const worst = q.worstHours.length ? q.worstHours.map(hh).join(", ") : "not enough data yet";
+    const a = q.area;
+    const verdict = avg === null ? "Not enough data yet. A phone left on the charger fills this in within a day or two."
+      : avg >= promise ? `Over ${good.length} day${good.length > 1 ? "s" : ""} the light averaged ${avg} hours a day, which meets Band ${band} (${promise} hours).`
+      : `Over ${good.length} day${good.length > 1 ? "s" : ""} the light averaged ${avg} hours a day. Band ${band} promises ${promise}. That is ${Math.round((promise - avg) * 10) / 10} hours a day short, and ${missed} of ${good.length} days fell below the promise.`;
+    const day = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-NG", { weekday: "short", day: "numeric", month: "short" });
+    shell(`
+      <p class="muted small noprint"><a href="#/area/${id}" class="muted">‹ Back to ${esc(a.name)}</a></p>
+      <div id="sheet"><h1>Power report: ${esc(a.name)}, ${esc(a.city)}, ${esc(a.state)}</h1>
+      <p class="muted small">Last ${days} days. Made ${new Date(q.generatedAt).toLocaleString("en-NG")} from ${q.devices} phone${q.devices === 1 ? "" : "s"} reporting. Days with less than 12 hours of data are left out.</p>
+      <div class="card noprint"><label>Which Band does your DisCo say your feeder is on?</label>
+        <select id="band">${Object.keys(BANDS).map((b) => `<option value="${b}" ${b === band ? "selected" : ""}>Band ${b}: at least ${BANDS[b]} hours a day</option>`).join("")}</select>
+        <label>Period</label><select id="rdays">${[7, 14, 30].map((n) => `<option value="${n}" ${n === days ? "selected" : ""}>Last ${n} days</option>`).join("")}</select></div>
+      <div class="card"><p style="margin:0;font-size:1.05rem"><b>${esc(verdict)}</b></p></div>
+      <div class="card"><div class="stats">
+        <div class="stat"><b>${avg === null ? "–" : avg + " h"}</b><span class="muted small">average light per day</span></div>
+        <div class="stat"><b>${good.length ? cuts : "–"}</b><span class="muted small">separate cuts</span></div>
+        <div class="stat"><b>${good.length ? dur(longest) : "–"}</b><span class="muted small">longest outage</span></div></div>
+        <p class="muted small" style="margin:10px 0 0">Light usually fails around: ${esc(worst)}.</p></div>
+      <div class="card"><h2>Day by day</h2><div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Day</th><th>Light</th><th>vs Band ${band}</th><th>Cuts</th><th>Longest outage</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td>${esc(day(r.date))}</td>${r.enough ? `<td>${r.light} h</td><td style="color:var(--${r.gap > 0 ? "off" : "on"})">${r.gap > 0 ? "-" + r.gap + " h" : "met"}</td><td>${r.cuts}${r.shortCuts ? ` <span class="muted">(${r.shortCuts} brief)</span>` : ""}</td><td>${dur(r.longestOffMin)}</td>` : '<td colspan="4" class="muted">not enough data</td>'}</tr>`).join("")}
+      </tbody></table></div>
+      <p class="muted small" style="margin:10px 0 0">Brief cuts are under 5 minutes. A flicker of a minute or two is counted as part of the same cut. Light hours come from phones left on a charger and from neighbours' reports, so they are an estimate, not a meter reading.</p></div></div>
+      <div class="card noprint"><div class="report"><button class="primary" id="print">Print or save as PDF</button><button class="ghost" id="csv">Download spreadsheet</button></div></div>`, "home");
+    $("#band").onchange = (e) => { localStorage.setItem("lw_band", e.target.value); viewReport(id); };
+    $("#rdays").onchange = (e) => { localStorage.setItem("lw_rdays", e.target.value); viewReport(id); };
+    $("#print").onclick = () => window.print();
+    $("#csv").onclick = () => {
+      const lines = [["Day", "Light hours (scaled to 24h)", "Band " + band + " promise", "Shortfall hours", "Cuts", "Brief cuts", "Longest outage minutes"].join(",")]
+        .concat(good.map((r) => [r.date, r.light, promise, Math.max(0, r.gap), r.cuts, r.shortCuts, r.longestOffMin].join(",")));
+      const a2 = document.createElement("a");
+      a2.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+      a2.download = `lightwatch-${a.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${days}days.csv`;
+      document.body.appendChild(a2); a2.click(); a2.remove();
     };
   }
 
@@ -352,6 +410,7 @@
     try {
       let m;
       if ((m = h.match(/^#\/area\/(\d+)$/))) await viewArea(m[1]);
+      else if ((m = h.match(/^#\/report\/(\d+)$/))) await viewReport(m[1]);
       else if (h === "#/find") await viewFind();
       else if (h === "#/board") await viewBoard();
       else if (h === "#/gen") await viewGen();

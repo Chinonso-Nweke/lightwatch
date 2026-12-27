@@ -69,3 +69,13 @@ h1{font-size:26px;margin:4px 0 6px}
 .list-item:first-child{border-top:0}
 .rank{width:26px;height:26px;border-radius:50%;background:var(--panel2);display:grid;place-items:center;font-weight:800;font-size:13px;flex:none}
 @media (prefers-reduced-motion:no-preference){.hero .bolt{animation:pop .5s ease}@keyframes pop{from{transform:scale(.8);opacity:0}to{transform:none;opacity:1}}}
+
+.tbl{width:100%;border-collapse:collapse;font-size:.9rem}
+.tbl th,.tbl td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tbl th{color:var(--muted);font-weight:600;font-size:.8rem}
+@media print{
+  .noprint,nav,.tabs,.toast{display:none!important}
+  :root,:root[data-theme]{--bg:#fff;--panel:#fff;--panel2:#fff;--text:#111;--muted:#444;--line:#ccc;--on:#0a7d3a;--off:#c0291f}
+  body{background:#fff!important;color:#111!important}
+  .card{box-shadow:none!important;border:1px solid #ccc!important;break-inside:avoid}
+}

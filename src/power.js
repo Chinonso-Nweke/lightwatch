@@ -124,6 +124,38 @@ function hourlyPattern(spans, days, now = Date.now(), tzMin = 60) {
   return on.map((o, h) => (known[h] >= 3 * HOUR ? Math.round((o / known[h]) * 100) : null));
 }
 
+// Cuts per local day. A brief "on" blip (under 2 minutes) between two outages is treated as the same outage,
+// so a flickering supply is not counted as dozens of separate cuts.
+function quality(spans, days, now = Date.now(), tzMin = 60) {
+  const BLIP = 2 * MIN, SHORT = 5 * MIN, DAY = 24 * 60 * MIN;
+  const merged = [];
+  for (const s of spans) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.status === s.status) { prev.to = s.to; continue; }
+    merged.push({ ...s });
+  }
+  // remove short "on" blips that sit between two "off" spans
+  for (let i = 1; i < merged.length - 1; i++) {
+    const m = merged[i];
+    if (m.status === "on" && m.to - m.from < BLIP && merged[i - 1].status === "off" && merged[i + 1].status === "off") {
+      merged[i - 1].to = merged[i + 1].to; merged.splice(i, 2); i--;
+    }
+  }
+  const startOfToday = Math.floor((now + tzMin * MIN) / DAY) * DAY - tzMin * MIN;
+  const hours = dailyHours(spans, days, now, tzMin);
+  return hours.map((h, idx) => {
+    const from = startOfToday - (days - 1 - idx) * DAY, to = Math.min(from + DAY, now);
+    let cuts = 0, shortCuts = 0, longest = 0;
+    for (const s of merged) {
+      if (s.status !== "off") continue;
+      if (s.from >= from && s.from < to) { cuts++; if (s.to - s.from < SHORT) shortCuts++; }
+      const len = Math.min(s.to, to) - Math.max(s.from, from);
+      if (len > longest) longest = len;
+    }
+    return { ...h, cuts, shortCuts, longestOffMin: Math.round(longest / MIN) };
+  });
+}
+
 function round(n) { return Math.round(n * 10) / 10; }
 
-module.exports = { liveStatus, timeline, dailyHours, hourlyPattern, confidenceFor, VOTE_WINDOW, STALE_AFTER };
+module.exports = { liveStatus, timeline, dailyHours, hourlyPattern, quality, confidenceFor, VOTE_WINDOW, STALE_AFTER };
